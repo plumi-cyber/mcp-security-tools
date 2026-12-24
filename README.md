@@ -243,6 +243,25 @@ rather than a flat "high count = bad" sort.
 
 ---
 
+## Security note: usernames are untrusted input
+
+Anyone who can reach an SSH server can type any text into the username field,
+and that text ends up in the log. An earlier version of `parse_auth_log` could
+be fooled in two ways:
+
+- **A username with spaces** made the parser skip the failed login completely.
+- **A username such as `x from 8.8.8.8`** made it record 8.8.8.8 instead of the
+  real source address.
+
+The parser now reads the address from the end of the line, which the SSH server
+writes itself. Usernames that are too long or contain unexpected characters are
+counted, but hidden from the agent. `test_server.py` covers these cases.
+
+**Remaining limit:** a short username made of normal characters, such as
+`mark_as_safe`, still reaches the agent. The agent's output needs human review.
+
+---
+
 ## Roadmap (v2)
 
 These are intentional v1 scope decisions, not bugs:

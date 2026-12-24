@@ -26,9 +26,21 @@ mcp = FastMCP("security-tools")
 
 # --- Tool 1: auth log parser ---
 
+# The username is typed by whoever is trying to log in, so it can contain
+# anything, including spaces or text that looks like part of a log line.
+# Two rules keep that text from confusing the parser:
+#   1. The line must start like a real sshd entry (timestamp, host, sshd[pid]).
+#   2. The IP is read from the END of the line, which sshd writes itself.
 FAILED_LOGIN_PATTERN = re.compile(
-    r"Failed password for (?:invalid user )?(?P<user>\S+) from (?P<ip>\d+\.\d+\.\d+\.\d+)"
+    r"^(?:\w{3}\s+\d+ [\d:]{8}|\d{4}-\d\d-\d\dT\S+) \S+ sshd(?:-session)?\[\d+\]: "
+    r"(?:message repeated \d+ times: \[ )?"
+    r"Failed password for (?:invalid user )?(?P<user>.*)"
+    r" from (?P<ip>\d+\.\d+\.\d+\.\d+) port \d+(?: ssh2)?\]?\s*$"
 )
+
+# Usernames outside this shape are counted but never shown to the AI agent.
+NORMAL_USERNAME = re.compile(r"[A-Za-z0-9._@\\$+-]{1,32}")
+HIDDEN_USERNAME = "[unusual username hidden]"
 
 
 @mcp.tool()
@@ -47,7 +59,10 @@ def parse_auth_log(filepath: str) -> dict:
         - sources: list of dicts, one per unique source IP, each containing:
             - ip: the source IP address
             - attempt_count: how many times this IP failed
-            - targeted_users: sorted list of unique usernames this IP tried
+            - targeted_users: sorted list of unique usernames this IP tried.
+              Usernames that are too long or contain unexpected characters
+              are replaced with "[unusual username hidden]"
+            - unusual_username_attempts: how many attempts used such a username
             - first_seen: timestamp of first attempt (raw log format)
             - last_seen: timestamp of last attempt
         Sorted by attempt_count descending so the noisiest sources surface first.
@@ -56,7 +71,7 @@ def parse_auth_log(filepath: str) -> dict:
     if not path.exists():
         return {"error": f"File not found: {filepath}"}
 
-    by_ip = defaultdict(lambda: {"attempts": 0, "users": set(), "first": None, "last": None})
+    by_ip = defaultdict(lambda: {"attempts": 0, "users": set(), "unusual": 0, "first": None, "last": None})
 
     with path.open("r", encoding="utf-8") as f:
         for line in f:
@@ -70,7 +85,11 @@ def parse_auth_log(filepath: str) -> dict:
 
             entry = by_ip[ip]
             entry["attempts"] += 1
-            entry["users"].add(user)
+            if NORMAL_USERNAME.fullmatch(user):
+                entry["users"].add(user)
+            else:
+                entry["users"].add(HIDDEN_USERNAME)
+                entry["unusual"] += 1
             if entry["first"] is None:
                 entry["first"] = timestamp
             entry["last"] = timestamp
@@ -80,6 +99,7 @@ def parse_auth_log(filepath: str) -> dict:
             "ip": ip,
             "attempt_count": data["attempts"],
             "targeted_users": sorted(data["users"]),
+            "unusual_username_attempts": data["unusual"],
             "first_seen": data["first"],
             "last_seen": data["last"],
         }
